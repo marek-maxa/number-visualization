@@ -9,9 +9,10 @@ class ExpressionTests(unittest.TestCase):
         self.assertAlmostEqual(parse_expression("1/pi"), 1 / math.pi)
         self.assertAlmostEqual(parse_expression("(1+sqrt(5))/2"), (1 + math.sqrt(5)) / 2)
 
-    def test_rejects_unsafe_expression(self) -> None:
-        with self.assertRaises(ExpressionError):
-            parse_expression("__import__('os').system('echo unsafe')")
+    def test_rejects_unsafe_or_unusable_expression(self) -> None:
+        for expression in ("__import__('os').system('echo unsafe')", "10**400", "1/0"):
+            with self.assertRaises(ExpressionError):
+                parse_expression(expression)
 
 
 class PointGenerationTests(unittest.TestCase):
@@ -35,9 +36,9 @@ class PointGenerationTests(unittest.TestCase):
                 0,
                 0,
                 initial_radius=10,
-                turn_ratio=0.25,
+                turn_ratio=1 / 10,
                 radius_step=2,
-                count=5,
+                count=11,
             )
         )
         first_radius = math.hypot(*points[0])

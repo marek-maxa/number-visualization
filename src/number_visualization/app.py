@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import math
 import tkinter as tk
 from collections.abc import Iterator
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .core import generate_points, oval_bounds, parse_expression
+from .core import generate_points, oval_bounds, parse_expression, svg_document
 
 
 class NumberVisualizationApp:
@@ -13,13 +15,11 @@ class NumberVisualizationApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Number Visualization")
-        self.root.geometry("1120x760")
-        self.root.minsize(900, 720)
 
         self.animation_id: str | None = None
         self.points: Iterator[tuple[float, float]] | None = None
 
-        self.scale_var = tk.DoubleVar(value=1.0)
+        self.scale_var = tk.DoubleVar(value=0.3)
         self.infill_var = tk.BooleanVar(value=False)
         self.iterations_var = tk.StringVar(value="1500")
         self.ratio_var = tk.StringVar(value="11/23")
@@ -30,14 +30,18 @@ class NumberVisualizationApp:
 
         self._configure_style()
         self._build_layout()
+        self._fit_window()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.root.bind("<Escape>", lambda _event: self.close(confirm=False))
+        self.root.bind("<Escape>", lambda _event: self.close())
+        self.root.bind("<Return>", lambda _event: self.draw())
+        self.root.bind("<KP_Enter>", lambda _event: self.draw())
 
     def _configure_style(self) -> None:
         style = ttk.Style()
         style.theme_use("clam")
         style.configure("TFrame", background="#f4f4f4")
         style.configure("TLabel", background="#f4f4f4")
+        style.configure("TCheckbutton", background="#f4f4f4")
         style.configure("Controls.TFrame", background="#f4f4f4")
         style.configure("Canvas.TFrame", background="#dedede")
 
@@ -53,34 +57,50 @@ class NumberVisualizationApp:
         canvas_frame.columnconfigure(0, weight=1)
         canvas_frame.rowconfigure(0, weight=1)
 
-        self.canvas = tk.Canvas(canvas_frame, bg="white", highlightthickness=0)
+        self.canvas = tk.Canvas(
+            canvas_frame, width=480, height=480, bg="white", highlightthickness=0
+        )
         self.canvas.grid(row=0, column=0, sticky="nsew")
 
         self._add_controls(controls)
 
+    def _fit_window(self) -> None:
+        # Widget sizes depend on the display scaling, so the minimum window size
+        # is measured instead of hard-coded.
+        self.root.update_idletasks()
+        min_width = self.root.winfo_reqwidth()
+        min_height = self.root.winfo_reqheight()
+        self.root.minsize(min_width, min_height)
+        self.root.geometry(f"{max(1120, min_width)}x{max(760, min_height)}")
+
     def _add_controls(self, parent: ttk.Frame) -> None:
-        ttk.Label(parent, text="Ratio").grid(row=0, column=0, sticky="w")
-        ttk.Entry(parent, textvariable=self.ratio_var, width=22).grid(
-            row=1, column=0, sticky="ew", pady=(2, 10)
-        )
+        # Two equal columns: labels on the left, inputs on the right.
+        parent.columnconfigure(0, weight=1, uniform="controls")
+        parent.columnconfigure(1, weight=1, uniform="controls")
+        left = {"column": 0, "sticky": "ew", "padx": (0, 2)}
+        right = {"column": 1, "sticky": "ew", "padx": (2, 0)}
+        wide = {"column": 0, "columnspan": 2, "sticky": "ew"}
+
+        ttk.Label(parent, text="Ratio").grid(row=0, **wide)
+        ttk.Entry(parent, textvariable=self.ratio_var).grid(row=1, pady=(2, 8), **wide)
 
         presets = (
-            ("Golden ratio", "(1+sqrt(5))/2"),
+            ("1 / phi", "1/phi"),
             ("1 / pi", "1/pi"),
             ("1 / sqrt(2)", "1/sqrt(2)"),
             ("1 / e", "1/e"),
             ("1 / gamma", "1/gamma"),
             ("1 / Catalan", "1/G"),
         )
-        for index, (label, expression) in enumerate(presets, start=2):
+        for index, (label, expression) in enumerate(presets):
             ttk.Button(
                 parent,
                 text=label,
                 command=lambda value=expression: self._set_ratio(value),
-            ).grid(row=index, column=0, sticky="ew", pady=2)
+            ).grid(row=2 + index // 2, pady=2, **(right if index % 2 else left))
 
-        row = len(presets) + 3
-        ttk.Separator(parent).grid(row=row, column=0, sticky="ew", pady=12)
+        row = 2 + (len(presets) + 1) // 2
+        ttk.Separator(parent).grid(row=row, pady=12, **wide)
         row += 1
 
         for label, variable in (
@@ -89,56 +109,42 @@ class NumberVisualizationApp:
             ("Point size", self.point_size_var),
             ("Center size", self.center_size_var),
         ):
-            ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w")
-            row += 1
-            ttk.Entry(parent, textvariable=variable, width=22).grid(
-                row=row, column=0, sticky="ew", pady=(2, 8)
-            )
+            ttk.Label(parent, text=label).grid(row=row, **left)
+            ttk.Entry(parent, textvariable=variable, width=8).grid(row=row, pady=3, **right)
             row += 1
 
-        self.scale_label = ttk.Label(parent, text="Scale: 1.00")
-        self.scale_label.grid(row=row, column=0, sticky="w")
-        row += 1
+        self.scale_label = ttk.Label(parent, text=f"Scale: {self.scale_var.get():.2f}")
+        self.scale_label.grid(row=row, **left)
         ttk.Scale(
             parent,
             from_=0,
             to=2,
             variable=self.scale_var,
             command=self._update_scale_label,
-        ).grid(row=row, column=0, sticky="ew", pady=(2, 10))
+        ).grid(row=row, pady=3, **right)
         row += 1
 
-        ttk.Label(parent, text="Color").grid(row=row, column=0, sticky="w")
-        row += 1
+        ttk.Label(parent, text="Color").grid(row=row, **left)
         colors = ("black", "red", "blue", "green", "gold", "purple")
         ttk.Combobox(
             parent,
             values=colors,
             textvariable=self.color_var,
             state="readonly",
-            width=19,
-        ).grid(row=row, column=0, sticky="ew", pady=(2, 10))
+            width=8,
+        ).grid(row=row, pady=3, **right)
         row += 1
 
         ttk.Checkbutton(parent, text="Infill", variable=self.infill_var).grid(
-            row=row, column=0, sticky="w", pady=(0, 12)
+            row=row, column=0, columnspan=2, sticky="w", pady=(3, 12)
         )
         row += 1
 
-        ttk.Button(parent, text="Draw", command=self.draw).grid(
-            row=row, column=0, sticky="ew", pady=2
-        )
+        ttk.Button(parent, text="Draw", command=self.draw).grid(row=row, pady=2, **wide)
         row += 1
-        ttk.Button(parent, text="Clear", command=self.clear).grid(
-            row=row, column=0, sticky="ew", pady=2
-        )
-        row += 1
+        ttk.Button(parent, text="Clear", command=self.clear).grid(row=row, pady=2, **left)
         ttk.Button(parent, text="Save image", command=self.save_image).grid(
-            row=row, column=0, sticky="ew", pady=2
-        )
-        row += 1
-        ttk.Button(parent, text="Exit", command=self.close).grid(
-            row=row, column=0, sticky="ew", pady=(16, 2)
+            row=row, pady=2, **right
         )
 
     def _set_ratio(self, value: str) -> None:
@@ -181,6 +187,8 @@ class NumberVisualizationApp:
             turn_ratio=ratio,
             radius_step=self.scale_var.get() * point_size,
             count=iterations,
+            # Nothing past the canvas corners is visible, so drawing can stop there.
+            max_radius=math.hypot(center_x, center_y) + point_size,
         )
         self._draw_next_point(point_size, delay_ms, color, fill)
 
@@ -222,17 +230,47 @@ class NumberVisualizationApp:
 
         path = filedialog.asksaveasfilename(
             title="Save drawing",
-            defaultextension=".ps",
-            filetypes=(("PostScript files", "*.ps"), ("All files", "*.*")),
+            defaultextension=".svg",
+            filetypes=(
+                ("SVG image", "*.svg"),
+                ("PostScript file", "*.ps"),
+                ("All files", "*.*"),
+            ),
         )
         if not path:
             return
 
-        self.canvas.postscript(file=path, colormode="color")
+        try:
+            if path.lower().endswith(".ps"):
+                self.canvas.postscript(file=path, colormode="color")
+            else:
+                Path(path).write_text(self._canvas_as_svg(), encoding="utf-8")
+        except (OSError, tk.TclError) as exc:
+            messagebox.showerror("Save image", f"The drawing could not be saved.\n{exc}")
 
-    def close(self, confirm: bool = True) -> None:
-        if confirm and not messagebox.askyesno("Confirmation", "Close the program?"):
-            return
+    def _canvas_as_svg(self) -> str:
+        circles = []
+        for item in self.canvas.find_all():
+            x0, y0, x1, y1 = self.canvas.coords(item)
+            circles.append(
+                (
+                    (x0 + x1) / 2,
+                    (y0 + y1) / 2,
+                    x1 - x0,
+                    self._svg_color(self.canvas.itemcget(item, "outline")),
+                    self._svg_color(self.canvas.itemcget(item, "fill")),
+                )
+            )
+        return svg_document(self.canvas.winfo_width(), self.canvas.winfo_height(), circles)
+
+    def _svg_color(self, tk_color: str) -> str:
+        # Tk and SVG do not agree on every color name, so export exact RGB values.
+        if not tk_color:
+            return "none"
+        red, green, blue = (channel >> 8 for channel in self.root.winfo_rgb(tk_color))
+        return f"#{red:02x}{green:02x}{blue:02x}"
+
+    def close(self) -> None:
         self._stop_animation()
         self.root.destroy()
 

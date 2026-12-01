@@ -5,10 +5,24 @@ from __future__ import annotations
 import ast
 import math
 import operator
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 EULER_GAMMA = 0.5772156649015329
 CATALAN = 0.915965594177219
+GOLDEN_RATIO = (1 + math.sqrt(5)) / 2
+
+
+class ExpressionError(ValueError):
+    """Raised when a ratio expression cannot be evaluated safely."""
+
+
+def _power(base: float, exponent: float) -> float:
+    # A float base keeps inputs such as 9**9**9 from building enormous integers.
+    result = float(base) ** exponent
+    if isinstance(result, complex):
+        raise ExpressionError("Expression must evaluate to a real number.")
+    return result
+
 
 _BINARY_OPERATORS = {
     ast.Add: operator.add,
@@ -17,7 +31,7 @@ _BINARY_OPERATORS = {
     ast.Div: operator.truediv,
     ast.FloorDiv: operator.floordiv,
     ast.Mod: operator.mod,
-    ast.Pow: operator.pow,
+    ast.Pow: _power,
 }
 
 _UNARY_OPERATORS = {
@@ -29,7 +43,9 @@ _CONSTANTS = {
     "pi": math.pi,
     "tau": math.tau,
     "e": math.e,
+    "phi": GOLDEN_RATIO,
     "gamma": EULER_GAMMA,
+    "γ": EULER_GAMMA,
     "euler_gamma": EULER_GAMMA,
     "G": CATALAN,
     "catalan": CATALAN,
@@ -50,10 +66,6 @@ _FUNCTIONS = {
 }
 
 
-class ExpressionError(ValueError):
-    """Raised when a ratio expression cannot be evaluated safely."""
-
-
 def parse_expression(expression: str) -> float:
     """Evaluate a small, safe mathematical expression."""
 
@@ -64,12 +76,15 @@ def parse_expression(expression: str) -> float:
     try:
         tree = ast.parse(text, mode="eval")
         value = _evaluate_node(tree.body)
-    except (ExpressionError, ZeroDivisionError, OverflowError, TypeError, ValueError) as exc:
+        finite = isinstance(value, int | float) and math.isfinite(value)
+    except OverflowError as exc:
+        raise ExpressionError("Expression result is too large.") from exc
+    except (ExpressionError, ZeroDivisionError, TypeError, ValueError) as exc:
         raise ExpressionError(str(exc)) from exc
     except SyntaxError as exc:
         raise ExpressionError("Expression has invalid syntax.") from exc
 
-    if not isinstance(value, int | float) or not math.isfinite(value):
+    if not finite:
         raise ExpressionError("Expression must evaluate to a finite number.")
     if value == 0:
         raise ExpressionError("Ratio must not be zero.")
@@ -137,12 +152,14 @@ def generate_points(
     turn_ratio: float,
     radius_step: float,
     count: int,
+    max_radius: float | None = None,
 ) -> Iterator[tuple[float, float]]:
     """Generate point centers for the ratio-based spiral.
 
     ``turn_ratio`` is the fraction of a full turn applied between two points.
     After each completed turn, the current point is moved away from the center
-    by ``radius_step``.
+    by ``radius_step``. At most ``count`` points are generated; with
+    ``max_radius`` set, generation also stops at the first point beyond it.
     """
 
     if count <= 0:
@@ -151,18 +168,43 @@ def generate_points(
     x = center_x
     y = center_y + initial_radius
     angle = math.tau * turn_ratio
-    turn_progress = 0.0
+    completed_turns = 0
 
-    for _ in range(count):
+    for index in range(1, count + 1):
         x, y = rotate_point(x, y, center_x, center_y, angle)
+        dx = x - center_x
+        dy = y - center_y
+        distance = math.hypot(dx, dy)
+        if max_radius is not None and distance > max_radius:
+            return
         yield x, y
 
-        turn_progress += abs(turn_ratio)
-        if turn_progress >= 1:
-            dx = x - center_x
-            dy = y - center_y
-            distance = math.hypot(dx, dy)
+        # Counting turns from the point index (with a small tolerance) avoids
+        # the drift of repeatedly adding a float such as 1/10.
+        turns = math.floor(index * abs(turn_ratio) + 1e-9)
+        if turns > completed_turns:
             if distance:
                 x += (dx / distance) * radius_step
                 y += (dy / distance) * radius_step
-            turn_progress %= 1
+            completed_turns = turns
+
+
+def svg_document(
+    width: float,
+    height: float,
+    circles: Iterable[tuple[float, float, float, str, str]],
+) -> str:
+    """Return an SVG image of circles given as (x, y, size, outline, fill)."""
+
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width:g}" height="{height:g}" '
+        f'viewBox="0 0 {width:g} {height:g}">',
+        '<rect width="100%" height="100%" fill="white"/>',
+    ]
+    for x, y, size, outline, fill in circles:
+        lines.append(
+            f'<circle cx="{x:.2f}" cy="{y:.2f}" r="{size / 2:g}" '
+            f'stroke="{outline}" fill="{fill}"/>'
+        )
+    lines.append("</svg>")
+    return "\n".join(lines) + "\n"
